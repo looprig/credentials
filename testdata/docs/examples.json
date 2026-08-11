@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "repository": "credentials",
+  "proofSources": [
+    {
+      "id": "example-credentials-references-source",
+      "type": "executable-fixture",
+      "path": "examples/references/example_test.go",
+      "symbol": "Example_safeReferences"
+    },
+    {
+      "id": "example-credentials-catalog-selection-source",
+      "type": "executable-fixture",
+      "path": "examples/catalog-selection/example_test.go",
+      "symbol": "Example_selectExplicitIdentity"
+    },
+    {
+      "id": "example-credentials-source-lifecycle-source",
+      "type": "executable-fixture",
+      "path": "examples/source-lifecycle/example_test.go",
+      "symbol": "Example_acquireAndClose"
+    },
+    {
+      "id": "example-credentials-refresh-source",
+      "type": "executable-fixture",
+      "path": "examples/refresh/example_test.go",
+      "symbol": "Example_refreshAndInvalidate"
+    },
+    {
+      "id": "example-credentials-artifacts-contract-test",
+      "type": "test",
+      "path": "tests/example_test.go",
+      "symbol": "TestDocsExamplesArtifacts"
+    }
+  ],
+  "examples": [
+    {
+      "id": "example-credentials-safe-references",
+      "ecosystem": "go",
+      "owner": "credentials",
+      "sourcePath": "examples/references/example_test.go",
+      "availability": "source-workspace",
+      "versions": {
+        "github.com/looprig/credentials": "source-workspace"
+      },
+      "offlineCommand": "GOWORK=off go test -race ./...",
+      "assertion": "Go example output proves credential references canonicalize safe identity metadata and point to opaque secret state without exposing credential values.",
+      "workflowPath": ".github/workflows/docs-examples.yml",
+      "jobId": "docs-examples",
+      "cleanup": "No cleanup required; the example constructs immutable references in memory only.",
+      "liveGate": null,
+      "proofIds": [
+        "example-credentials-references-source",
+        "example-credentials-artifacts-contract-test"
+      ]
+    },
+    {
+      "id": "example-credentials-catalog-explicit-selection",
+      "ecosystem": "go",
+      "owner": "credentials",
+      "sourcePath": "examples/catalog-selection/example_test.go",
+      "availability": "source-workspace",
+      "versions": {
+        "github.com/looprig/credentials": "source-workspace"
+      },
+      "offlineCommand": "GOWORK=off go test -race ./...",
+      "assertion": "Go example output proves a local catalog stores multiple safe records and selects exactly the credential identity requested by Reference.",
+      "workflowPath": ".github/workflows/docs-examples.yml",
+      "jobId": "docs-examples",
+      "cleanup": "The example closes the catalog and removes its temporary owner-only directory.",
+      "liveGate": null,
+      "proofIds": [
+        "example-credentials-catalog-selection-source",
+        "example-credentials-artifacts-contract-test"
+      ]
+    },
+    {
+      "id": "example-credentials-source-lease-lifecycle",
+      "ecosystem": "go",
+      "owner": "credentials",
+      "sourcePath": "examples/source-lifecycle/example_test.go",
+      "availability": "source-workspace",
+      "versions": {
+        "github.com/looprig/credentials": "source-workspace"
+      },
+      "offlineCommand": "GOWORK=off go test -race ./...",
+      "assertion": "Go example output proves source acquisition returns an immutable lease, none authority leaves requests unchanged, and Close prevents later acquisition.",
+      "workflowPath": ".github/workflows/docs-examples.yml",
+      "jobId": "docs-examples",
+      "cleanup": "The example closes the process-local source; no persistent resources are created.",
+      "liveGate": null,
+      "proofIds": [
+        "example-credentials-source-lifecycle-source",
+        "example-credentials-artifacts-contract-test"
+      ]
+    },
+    {
+      "id": "example-credentials-refresh-invalidation",
+      "ecosystem": "go",
+      "owner": "credentials",
+      "sourcePath": "examples/refresh/example_test.go",
+      "availability": "source-workspace",
+      "versions": {
+        "github.com/looprig/credentials": "source-workspace"
+      },
+      "offlineCommand": "GOWORK=off go test -race ./...",
+      "assertion": "Go example output proves expiry triggers one deterministic refresh, leases authorize without printing tokens, and matching-generation invalidation rotates authority again.",
+      "workflowPath": ".github/workflows/docs-examples.yml",
+      "jobId": "docs-examples",
+      "cleanup": "The example closes the refresh source and local secret store, then removes their temporary owner-only directory.",
+      "liveGate": null,
+      "proofIds": [
+        "example-credentials-refresh-source",
+        "example-credentials-artifacts-contract-test"
+      ]
+    }
+  ]
+}
