@@ -23,7 +23,13 @@ type unixFilePlatform struct {
 	lockID   fileIdentity
 }
 
-type fileIdentity struct{ dev, ino uint64 }
+type fileIdentity struct {
+	// Keep native Stat_t field types. Darwin's dev_t is signed int32 while
+	// Linux uses an unsigned type; these values are only compared within this
+	// process and are all scalar, comparable stat fields.
+	dev any
+	ino any
+}
 
 func openFilePlatform(root string) (filePlatform, error) {
 	clean := filepath.Clean(root)
@@ -158,7 +164,7 @@ func (u *unixFilePlatform) close() error {
 }
 
 func unixIdentity(stat *unix.Stat_t) fileIdentity {
-	return fileIdentity{dev: uint64(stat.Dev), ino: uint64(stat.Ino)}
+	return fileIdentity{dev: stat.Dev, ino: stat.Ino}
 }
 
 func ownerOnlyDirectory(mode uint32) bool {

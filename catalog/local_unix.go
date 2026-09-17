@@ -30,7 +30,13 @@ type unixPlatform struct {
 	beforeReadOpen func() error
 }
 
-type identity struct{ dev, ino uint64 }
+type identity struct {
+	// Keep native Stat_t field types. Darwin's dev_t is signed int32 while
+	// Linux uses an unsigned type; these values are only compared within this
+	// process and are all scalar, comparable stat fields.
+	dev any
+	ino any
+}
 
 func openPlatform(root string) (platform, error) {
 	clean := filepath.Clean(root)
@@ -413,14 +419,20 @@ func mapOpenErr(err error) error {
 	return err
 }
 
-func fileID(st *unix.Stat_t) identity { return identity{dev: uint64(st.Dev), ino: uint64(st.Ino)} }
+func fileID(st *unix.Stat_t) identity { return identity{dev: st.Dev, ino: st.Ino} }
+
+func uidMatches(statUID uint32, processUID int) bool {
+	// On 32-bit Unix, os.Getuid returns an int32-shaped value. Preserve its
+	// 32-bit UID bit pattern when a high-bit UID is sign-extended to int64.
+	return int64(statUID) == (int64(processUID) & 0xffffffff)
+}
 
 func ownerRegular(st *unix.Stat_t) bool {
-	return st.Mode&unix.S_IFMT == unix.S_IFREG && uint32(st.Mode&0o7777) == 0o600 && uint32(st.Uid) == uint32(os.Getuid()) && uint64(st.Nlink) == 1
+	return st.Mode&unix.S_IFMT == unix.S_IFREG && uint32(st.Mode&0o7777) == 0o600 && uidMatches(st.Uid, os.Getuid()) && uint64(st.Nlink) == 1
 }
 
 func ownerDir(st *unix.Stat_t) bool {
-	return st.Mode&unix.S_IFMT == unix.S_IFDIR && uint32(st.Mode&0o7777) == 0o700 && uint32(st.Uid) == uint32(os.Getuid())
+	return st.Mode&unix.S_IFMT == unix.S_IFDIR && uint32(st.Mode&0o7777) == 0o700 && uidMatches(st.Uid, os.Getuid())
 }
 
 func singleComponent(name string) bool {

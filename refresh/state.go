@@ -251,7 +251,7 @@ func EncodeState(state State) (secrets.Secret, error) {
 		wire.AccessToken = encodeBytes(accessBytes)
 		clear(accessBytes)
 	}
-	payload, err := json.Marshal(wire)
+	payload, err := json.Marshal(wire) // #nosec G117 -- private stateWire intentionally persists the refresh token in the bounded state secret.
 	if err != nil || len(payload) > MaxStateBytes {
 		return secrets.Secret{}, &InvalidStateError{kind: invalidStateSize}
 	}
