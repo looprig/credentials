@@ -1,6 +1,6 @@
 module github.com/looprig/credentials
 
-go 1.26.6
+go 1.26.8
 
 require github.com/looprig/secrets v0.2.0
 
