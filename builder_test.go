@@ -177,6 +177,8 @@ func TestBuilderRejectsNilContextAndUnknownReferenceWithoutFactory(t *testing.T)
 	if _, err := b.Build(context.Background(), credentials.Reference{}); err == nil {
 		t.Fatal("zero reference unexpectedly built")
 	}
+	//lint:ignore SA1012 passing a nil Context is exactly what this test asserts
+	// Build rejects; substituting context.TODO would delete the assertion.
 	if _, err := b.Build(nil, credentials.Reference{}); err == nil {
 		t.Fatal("nil context unexpectedly built")
 	}
@@ -297,12 +299,6 @@ func (*fakeSecretStore) Delete(context.Context, secrets.Reference, secrets.Delet
 }
 func (s *fakeSecretStore) SupportsCreateOnly() bool     { return s.caps }
 func (s *fakeSecretStore) SupportsCompareAndSwap() bool { return s.caps }
-
-type fakeStateIndex struct{}
-
-func (*fakeStateIndex) List(context.Context, secrets.Namespace, secrets.PageToken, int) (secrets.Page[secrets.Metadata], error) {
-	return secrets.NewPage([]secrets.Metadata{}, secrets.PageToken{})
-}
 
 type fakeCoordinator struct{ scope credentials.SharingScope }
 

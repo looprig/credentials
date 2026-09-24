@@ -125,7 +125,7 @@ func (s State) Validate() error {
 	if len(s.ProviderData) > MaxProviderDataBytes || len(s.Continuity) > MaxProviderDataBytes {
 		return &InvalidStateError{kind: invalidStateProviderData}
 	}
-	if s.AccessToken.IsZero() == false {
+	if !s.AccessToken.IsZero() {
 		if err := s.AccessToken.Validate(); err != nil {
 			return &InvalidStateError{kind: invalidStateAccessToken}
 		}

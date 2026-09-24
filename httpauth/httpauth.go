@@ -37,23 +37,6 @@ const (
 	errorReasonNilContext
 )
 
-func normalizeReason(value string) errorReason {
-	switch value {
-	case "name":
-		return errorReasonName
-	case "value":
-		return errorReasonValue
-	case "zero":
-		return errorReasonZero
-	case "nil request":
-		return errorReasonNilRequest
-	case "nil context":
-		return errorReasonNilContext
-	default:
-		return errorReasonInvalid
-	}
-}
-
 func reasonString(value errorReason) string {
 	switch value {
 	case errorReasonName:

@@ -169,23 +169,6 @@ func (e *CatalogError) LogValue() slog.Value           { return slog.StringValue
 // the visible result; they must not assume the previous catalog survived.
 type CatalogDurabilityUnknownError = CatalogError
 
-func catalogContextError(ctx context.Context) error {
-	if ctx == nil {
-		return newCatalogError(catalogErrorCanceled, Reference{})
-	}
-	if ctx.Err() != nil {
-		return newCatalogError(catalogErrorCanceled, Reference{})
-	}
-	return nil
-}
-
-func validateCatalogRecord(record Record) error {
-	if err := record.Validate(); err != nil {
-		return newCatalogError(catalogErrorRecord, record.Reference)
-	}
-	return nil
-}
-
 // ValidateRecord is the public safe-record validation seam used by catalog
 // implementations. Record validation never inspects or resolves secret state.
 func ValidateRecord(record Record) error {
