@@ -1,4 +1,4 @@
-github.com/looprig/secrets v0.2.1 h1:XsuqbOLXeSwlFaAAoYloT2GFgtoWq1rXqhzk2OXxK7s=
-github.com/looprig/secrets v0.2.1/go.mod h1:9LQEf/Cr8mPJt1zXv+adiNWgMj0ILcFNCfvMM7hV6a4=
+github.com/looprig/secrets v0.2.2 h1:0jQvwWIO12LmWuMoSVOlEW7KNF/8KA47Eywj4EqHOMY=
+github.com/looprig/secrets v0.2.2/go.mod h1:9LQEf/Cr8mPJt1zXv+adiNWgMj0ILcFNCfvMM7hV6a4=
 golang.org/x/sys v0.47.0 h1:o7XGOvZQCADBQQ4Y7VNq2dRWQR7JmOUW8Kxx4ZsNgWs=
 golang.org/x/sys v0.47.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
