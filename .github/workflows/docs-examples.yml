@@ -20,3 +20,5 @@ jobs:
           cache: false
       - name: Run standalone race suite and examples
         run: GOWORK=off go test -race ./...
+      - name: Run repository checks
+        run: GOWORK=off make check
