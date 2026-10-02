@@ -340,8 +340,10 @@ func TestRepeatedCancellationPersistenceIsAmbiguousWithoutReexchange(t *testing.
 	if _, err := source.Acquire(context.Background()); err == nil || !errors.Is(err, refresh.ErrAmbiguousRotation) {
 		t.Fatalf("Acquire() = %v, want ambiguous rotation", err)
 	}
-	if exchanges.Load() != 1 || fixture.store.putCalls != 2 {
-		t.Fatalf("exchange/put counts = %d/%d, want one exchange and two puts", exchanges.Load(), fixture.store.putCalls)
+	// Two state puts, then one compare-and-swap recording the durable
+	// ambiguity marker; never a second exchange.
+	if exchanges.Load() != 1 || fixture.store.putCalls != 3 {
+		t.Fatalf("exchange/put counts = %d/%d, want one exchange and three puts", exchanges.Load(), fixture.store.putCalls)
 	}
 }
 
@@ -409,7 +411,8 @@ func TestAmbiguousRotationIsTypedAndDoesNotRepeatExchange(t *testing.T) {
 	if _, err := source.Acquire(context.Background()); err == nil || !errors.Is(err, refresh.ErrAmbiguousRotation) {
 		t.Fatalf("Acquire() = %v, want ambiguous rotation", err)
 	}
-	if exchanges.Load() != 1 || fixture.store.putCalls != 2 {
+	// Two failed state puts plus one (also failed) durable-marker attempt.
+	if exchanges.Load() != 1 || fixture.store.putCalls != 3 {
 		t.Fatalf("exchange/put counts = %d/%d", exchanges.Load(), fixture.store.putCalls)
 	}
 }

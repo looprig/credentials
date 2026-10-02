@@ -97,15 +97,18 @@ type Source struct {
 	exchange      any
 	persistAccess bool
 
-	mu        sync.Mutex
-	closed    bool
-	state     State
-	record    secrets.Record
-	lease     *Lease
-	invalid   bool
-	ambiguous bool
-	flight    *refreshFlight
-	sequence  atomic.Uint64
+	mu      sync.Mutex
+	closed  bool
+	state   State
+	record  secrets.Record
+	lease   *Lease
+	invalid bool
+	// recovery is the in-memory mirror of State.Recovery. It is also set
+	// when a durable marker could not be written, so this process refuses
+	// even if the store is unavailable.
+	recovery Recovery
+	flight   *refreshFlight
+	sequence atomic.Uint64
 }
 
 // Lease is an immutable, concurrency-safe lease snapshot. Access tokens are
@@ -371,7 +374,7 @@ func newSource(options Options) (*Source, error) {
 		resolver: resolver, store: store, caps: caps, coordinator: coordinator,
 		clock: clock, skew: skew, timeout: timeout, exchange: exchange,
 		persistAccess: options.PersistAccessToken || state.PersistAccessToken,
-		state:         state, record: record,
+		state:         state, record: record, recovery: state.Recovery,
 	}
 	if !state.AccessToken.IsZero() {
 		lease, leaseErr := newLease(source.descriptor, state)
@@ -443,9 +446,10 @@ func (s *Source) Acquire(ctx context.Context) (credentials.Lease, error) {
 		s.mu.Unlock()
 		return nil, credentials.ErrSourceClosed
 	}
-	if s.ambiguous {
+	if s.recovery != RecoveryNone {
+		err := s.recoveryError(s.recovery, s.state.Generation)
 		s.mu.Unlock()
-		return nil, &AmbiguousRotationError{Reference: s.ref, Generation: s.state.Generation}
+		return nil, err
 	}
 	if s.lease != nil && !s.invalid && !s.expiringLocked() {
 		lease := s.lease
@@ -488,8 +492,8 @@ func (s *Source) runFlight(flight *refreshFlight) {
 		flight.lease = lease
 	}
 	flight.err = err
-	if errors.Is(err, ErrAmbiguousRotation) {
-		s.ambiguous = true
+	if recovery := recoveryFor(err); recovery != RecoveryNone {
+		s.recovery = recovery
 	}
 	if s.flight == flight {
 		s.flight = nil
@@ -519,7 +523,7 @@ func (s *Source) refresh(expected credentials.Generation) (credentials.Lease, er
 	return result, nil
 }
 
-func (s *Source) refreshLocked(ctx context.Context, expected credentials.Generation) (credentials.Lease, error) {
+func (s *Source) refreshLocked(ctx context.Context, expected credentials.Generation) (lease credentials.Lease, err error) {
 	record, err := s.store.Resolve(ctx, s.stateRef)
 	if err != nil {
 		if isCancellation(err) {
@@ -534,15 +538,34 @@ func (s *Source) refreshLocked(ctx context.Context, expected credentials.Generat
 	if err != nil {
 		return nil, err
 	}
+	if persisted.Recovery != RecoveryNone {
+		// Another source (or this one before a restart) recorded that this
+		// refresh token must not be exchanged again.
+		s.mu.Lock()
+		s.recovery = persisted.Recovery
+		s.mu.Unlock()
+		return nil, s.recoveryError(persisted.Recovery, persisted.Generation)
+	}
 	if persisted.Generation != expected {
 		return s.adopt(ctx, record, persisted)
 	}
+	// From here on the exchange may consume the refresh token. Any outcome
+	// that leaves that unknown, or that proves the grant unusable, is
+	// recorded durably so no other source can submit the token again.
+	defer func() {
+		if recovery := recoveryFor(err); recovery != RecoveryNone {
+			s.recordRecovery(ctx, record, persisted, recovery)
+		}
+	}()
 	exchangeState, cloneErr := persisted.Clone()
 	if cloneErr != nil {
 		return nil, cloneErr
 	}
 	response, err := invokeExchange(ctx, s.exchange, exchangeState)
 	if err != nil {
+		if errors.Is(err, ErrAmbiguousRotation) {
+			return nil, &AmbiguousRotationError{Reference: s.ref, Generation: expected}
+		}
 		return nil, err
 	}
 	next, err := s.nextState(persisted, response)
@@ -668,7 +691,7 @@ func (s *Source) publish(record secrets.Record, state State) (credentials.Lease,
 	s.record = record
 	s.lease = lease
 	s.invalid = false
-	s.ambiguous = false
+	s.recovery = RecoveryNone
 	return lease, nil
 }
 
@@ -721,6 +744,9 @@ func (s *Source) adopt(_ context.Context, record secrets.Record, state State) (c
 }
 
 func (s *Source) adoptWithAccess(record secrets.Record, state State, fallback secrets.Secret) (credentials.Lease, error) {
+	if state.Recovery != RecoveryNone {
+		return nil, s.recoveryError(state.Recovery, state.Generation)
+	}
 	var access secrets.Secret
 	s.mu.Lock()
 	if state.Generation == s.state.Generation && !s.state.AccessToken.IsZero() {
@@ -827,6 +853,11 @@ func (s *Source) ReauthenticateLease(ctx context.Context, value any) (credential
 		if decodeErr != nil {
 			return decodeErr
 		}
+		if previous.Recovery != RecoveryNone && !isAuthenticatedValue(value) {
+			// An exchange callback would submit the marked refresh token.
+			// Only a freshly authenticated response may replace it.
+			return s.recoveryError(previous.Recovery, previous.Generation)
+		}
 		response, responseErr := reauthenticationResponse(lockCtx, value, previous)
 		if responseErr != nil {
 			return responseErr
@@ -909,7 +940,7 @@ func (s *Source) ReauthenticateLease(ctx context.Context, value any) (credential
 	if err != nil {
 		if errors.Is(err, ErrAmbiguousRotation) {
 			s.mu.Lock()
-			s.ambiguous = true
+			s.recovery = RecoveryAmbiguousRotation
 			s.mu.Unlock()
 		}
 		if isCancellation(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -1042,10 +1073,33 @@ func invokeExchange(ctx context.Context, callback any, state State) (response To
 	return normalizeExchangeResult(response, err)
 }
 
+// normalizeExchangeResult discards the provider error value and keeps only
+// its class. A provider adapter classifies a failure by returning an error
+// for which errors.Is holds against one of:
+//
+//   - ErrAmbiguousRotation: the request may have reached the provider and the
+//     response was lost, so the refresh token may already be consumed. This
+//     takes precedence over cancellation: a request canceled after it was
+//     sent is still ambiguous.
+//   - ErrReauthenticationRequired: the grant was definitively rejected.
+//   - ErrExchangeTemporary: the token was definitively not consumed and a
+//     later attempt may succeed.
+//
+// Context cancellation is preserved as credentials.ErrCanceled; any other
+// error becomes an unspecified *ExchangeError.
 func normalizeExchangeResult(response TokenResponse, err error) (TokenResponse, error) {
 	if err != nil {
+		if errors.Is(err, ErrAmbiguousRotation) {
+			return TokenResponse{}, ErrAmbiguousRotation
+		}
 		if isCancellation(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return TokenResponse{}, credentials.NewCanceledError(err)
+		}
+		switch {
+		case errors.Is(err, ErrReauthenticationRequired):
+			return TokenResponse{}, &ExchangeError{Reason: ExchangeReasonReauthenticationRequired}
+		case errors.Is(err, ErrExchangeTemporary):
+			return TokenResponse{}, &ExchangeError{Reason: ExchangeReasonTemporary}
 		}
 		return TokenResponse{}, &ExchangeError{}
 	}
@@ -1055,11 +1109,40 @@ func normalizeExchangeResult(response TokenResponse, err error) (TokenResponse, 
 	return response, nil
 }
 
-// ExchangeError intentionally discards arbitrary provider error values.
-type ExchangeError struct{}
+// ExchangeReason is the provider-neutral class of a failed exchange.
+type ExchangeReason uint8
 
-func (e *ExchangeError) Error() string              { return ErrExchange.Error() }
-func (e *ExchangeError) Unwrap() error              { return ErrExchange }
+const (
+	// ExchangeReasonUnspecified is an exchange failure the provider did not
+	// classify. Its recovery is unknown.
+	ExchangeReasonUnspecified ExchangeReason = iota
+	// ExchangeReasonReauthenticationRequired: the grant was rejected; sign in
+	// again. It unwraps to ErrReauthenticationRequired.
+	ExchangeReasonReauthenticationRequired
+	// ExchangeReasonTemporary: retry later with bounded backoff. It unwraps
+	// to ErrExchangeTemporary.
+	ExchangeReasonTemporary
+)
+
+// ExchangeError intentionally discards arbitrary provider error values,
+// retaining only the closed Reason. Every ExchangeError unwraps (directly or
+// through its reason sentinel) to ErrExchange.
+type ExchangeError struct{ Reason ExchangeReason }
+
+func (e *ExchangeError) Error() string { return e.Unwrap().Error() }
+func (e *ExchangeError) Unwrap() error {
+	if e == nil {
+		return ErrExchange
+	}
+	switch e.Reason {
+	case ExchangeReasonReauthenticationRequired:
+		return ErrReauthenticationRequired
+	case ExchangeReasonTemporary:
+		return ErrExchangeTemporary
+	default:
+		return ErrExchange
+	}
+}
 func (e *ExchangeError) Format(s fmt.State, _ rune) { _, _ = s.Write([]byte(e.Error())) }
 func (e *ExchangeError) GoString() string           { return e.Error() }
 
@@ -1181,4 +1264,64 @@ func isNil(value any) bool {
 
 func isCancellation(err error) bool {
 	return errors.Is(err, credentials.ErrCanceled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// recoveryFor maps a refresh outcome to the durable marker it requires.
+func recoveryFor(err error) Recovery {
+	switch {
+	case err == nil:
+		return RecoveryNone
+	case errors.Is(err, ErrAmbiguousRotation):
+		return RecoveryAmbiguousRotation
+	case errors.Is(err, ErrReauthenticationRequired):
+		return RecoveryReauthenticationRequired
+	default:
+		return RecoveryNone
+	}
+}
+
+// recoveryError is the error a source reports for a marked state.
+func (s *Source) recoveryError(recovery Recovery, generation credentials.Generation) error {
+	if recovery == RecoveryReauthenticationRequired {
+		return &ExchangeError{Reason: ExchangeReasonReauthenticationRequired}
+	}
+	return &AmbiguousRotationError{Reference: s.ref, Generation: generation}
+}
+
+// recordRecovery best-effort writes the marker over the exact record the
+// exchange started from. The compare-and-swap means it can never overwrite a
+// rotation that did commit, and it runs on a fresh bounded context because a
+// cancellation is itself a reason the outcome is unknown. A failed write
+// leaves the in-memory marker, which still protects this process.
+func (s *Source) recordRecovery(ctx context.Context, record secrets.Record, persisted State, recovery Recovery) {
+	marked, err := persisted.Clone()
+	if err != nil {
+		return
+	}
+	marked.Recovery = recovery
+	value, err := EncodeState(marked)
+	if err != nil {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
+	defer cancel()
+	committed, err := s.store.Put(writeCtx, s.stateRef, value, secrets.CompareAndSwapPut(record.Version))
+	if err != nil || !validStateRecord(committed, s.stateRef) {
+		return
+	}
+	s.mu.Lock()
+	s.state.Recovery = recovery
+	s.record = committed
+	s.mu.Unlock()
+}
+
+// isAuthenticatedValue reports whether a Reauthenticate value already carries
+// freshly authenticated authority rather than an exchange callback.
+func isAuthenticatedValue(value any) bool {
+	switch value.(type) {
+	case TokenResponse, *TokenResponse, State, *State:
+		return true
+	default:
+		return false
+	}
 }

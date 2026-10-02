@@ -29,7 +29,12 @@ Released and in use by `inference` and `llm`.
 - `oauth` has provider-neutral mechanics for authorization-code-with-PKCE,
   device authorization, token parsing and a loopback callback listener.
 - `refresh` has renewable sources with in-process (`NewProcessCoordinator`) or
-  file-lock (`NewFileCoordinator`) refresh exclusion.
+  file-lock (`NewFileCoordinator`) refresh exclusion. A provider exchange
+  classifies a failure by wrapping `ErrAmbiguousRotation` (the request may
+  have been sent and the response lost), `ErrReauthenticationRequired` (the
+  grant was rejected) or `ErrExchangeTemporary` (retry later). The first two
+  are recorded durably in the state (`State.Recovery`), so no other source or
+  process submits that refresh token again until a fresh sign-in replaces it.
 
 Known limits:
 

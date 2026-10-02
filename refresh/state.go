@@ -34,11 +34,23 @@ const (
 )
 
 var (
-	ErrInvalidState        = errors.New("credentials/refresh: invalid state")
-	ErrInvalidOptions      = errors.New("credentials/refresh: invalid options")
-	ErrExchange            = errors.New("credentials/refresh: token exchange failed")
-	ErrRefresh             = errors.New("credentials/refresh: refresh failed")
-	ErrAmbiguousRotation   = errors.New("credentials/refresh: ambiguous token rotation")
+	ErrInvalidState      = errors.New("credentials/refresh: invalid state")
+	ErrInvalidOptions    = errors.New("credentials/refresh: invalid options")
+	ErrExchange          = errors.New("credentials/refresh: token exchange failed")
+	ErrRefresh           = errors.New("credentials/refresh: refresh failed")
+	ErrAmbiguousRotation = errors.New("credentials/refresh: ambiguous token rotation")
+	// ErrReauthenticationRequired reports that the provider definitively
+	// rejected the refresh grant (for example an expired, revoked, or reused
+	// refresh token). Retrying cannot succeed; the account must sign in again.
+	// It wraps ErrExchange. A provider adapter reports it by returning an error
+	// for which errors.Is(err, ErrReauthenticationRequired) holds.
+	ErrReauthenticationRequired = fmt.Errorf("%w: refresh grant rejected; sign in again", ErrExchange)
+	// ErrExchangeTemporary reports a token exchange that failed before the
+	// provider could have consumed the refresh token (a transport failure
+	// before the request was sent, or a definitive throttling/server error
+	// response). The state is unchanged and a later attempt may succeed with
+	// bounded backoff. It wraps ErrExchange.
+	ErrExchangeTemporary   = fmt.Errorf("%w: temporarily unavailable; retry later", ErrExchange)
 	ErrAmbiguousRefresh    = ErrAmbiguousRotation
 	ErrRefreshAmbiguous    = ErrAmbiguousRotation
 	ErrAdoptionUnavailable = errors.New("credentials/refresh: advanced generation has no usable lease")
@@ -66,6 +78,33 @@ type State struct {
 	// Expiry is an alias for ExpiresAt.
 	Expiry             time.Time
 	PersistAccessToken bool
+	// Recovery, when set, durably records that this state's refresh token
+	// must never be exchanged again: every Source sharing the state refuses
+	// to refresh it until a successful Reauthenticate (or any other write of
+	// a fresh state) replaces it. It is written by the Source itself; a
+	// provider adapter never sets it.
+	Recovery Recovery
+}
+
+// Recovery is the closed set of durable "sign in again" markers.
+type Recovery string
+
+const (
+	// RecoveryNone is a usable state.
+	RecoveryNone Recovery = ""
+	// RecoveryAmbiguousRotation marks a refresh token that may have been
+	// consumed by a rotation whose replacement was lost (a lost exchange
+	// response or an unconfirmed persistence). Reusing it could present a
+	// rotated token, which providers treat as replay.
+	RecoveryAmbiguousRotation Recovery = "ambiguous_rotation"
+	// RecoveryReauthenticationRequired marks a refresh grant the provider
+	// definitively rejected.
+	RecoveryReauthenticationRequired Recovery = "reauthentication_required"
+)
+
+// Valid reports whether r is a member of the closed recovery set.
+func (r Recovery) Valid() bool {
+	return r == RecoveryNone || r == RecoveryAmbiguousRotation || r == RecoveryReauthenticationRequired
 }
 
 // RefreshState is a descriptive alias for State.
@@ -135,6 +174,9 @@ func (s State) Validate() error {
 	}
 	if !s.ExpiresAt.IsZero() && !s.Expiry.IsZero() && !s.ExpiresAt.Equal(s.Expiry) {
 		return &InvalidStateError{kind: invalidStateExpiry}
+	}
+	if !s.Recovery.Valid() {
+		return &InvalidStateError{kind: invalidStateRecovery}
 	}
 	return nil
 }
@@ -220,6 +262,10 @@ type stateWire struct {
 	ExpiresAt          string `json:"expires_at,omitempty"`
 	AccessToken        string `json:"access_token,omitempty"`
 	PersistAccessToken bool   `json:"persist_access_token,omitempty"`
+	// Recovery is omitted for a usable state, so unmarked states encode
+	// byte-identically to earlier releases. Earlier decoders reject the
+	// unknown member, which fails closed on a marked state.
+	Recovery string `json:"recovery,omitempty"`
 }
 
 // EncodeState validates and bounds an opaque persisted state value.
@@ -238,6 +284,7 @@ func EncodeState(state State) (secrets.Secret, error) {
 		Schema: state.Schema, Generation: state.Generation.String(),
 		RefreshToken: encodeBytes(refreshBytes),
 		ProviderData: encodeBytes(data), PersistAccessToken: state.PersistAccessToken,
+		Recovery: string(state.Recovery),
 	}
 	expiresAt := state.ExpiresAt
 	if expiresAt.IsZero() {
@@ -345,6 +392,7 @@ func DecodeState(value secrets.Secret) (State, error) {
 		ExpiresAt:          expiresAt,
 		Expiry:             expiresAt,
 		PersistAccessToken: wire.PersistAccessToken,
+		Recovery:           Recovery(wire.Recovery),
 	}
 	if err := state.Validate(); err != nil {
 		clear(providerData)
@@ -368,6 +416,7 @@ const (
 	invalidStateExpiry
 	invalidStateEncoding
 	invalidStateSize
+	invalidStateRecovery
 )
 
 // InvalidStateError never retains input bytes or provider response text.
@@ -403,6 +452,8 @@ func (e *InvalidStateError) reason() string {
 		return "encoding"
 	case invalidStateSize:
 		return "size"
+	case invalidStateRecovery:
+		return "recovery"
 	default:
 		return "invalid"
 	}
